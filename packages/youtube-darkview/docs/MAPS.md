@@ -50,7 +50,8 @@ YouTube serves seek-preview thumbnails (storyboards) for nearly every video: sma
 covering the whole timeline, typically 160×90 every 10 seconds — coincidentally the exact
 analysis budget this extension has always used. On activation, the extension:
 
-1. Fetches the video's storyboard specification and sprites (client-side, CORS-verified;
+1. Reads the video's storyboard specification from the page's own player response when it
+   describes this video, otherwise from a fetch of its watch page, then fetches the sprites (client-side, CORS-verified;
    see [STORYBOARDS.md](./STORYBOARDS.md) — no new permissions required).
 2. Runs the existing `measureLightness` (`source/contentscript/blocks.ts`) over every
    storyboard frame — a whole-video gate timeline in roughly 1–2 seconds.

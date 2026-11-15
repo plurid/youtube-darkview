@@ -2,7 +2,7 @@
     "manifest_version": 3,
     "name": "YouTube Darkview",
     "short_name": "YouTube Darkview",
-    "description": "content-aware dark viewing for YouTube videos",
+    "description": "Dark view for bright YouTube slides and screen recordings: inverts only the light regions, keeping photos, faces, and colors.",
     "version": "1.1.0",
     "author": "plurid",
     "minimum_chrome_version": "120",
@@ -24,9 +24,10 @@
 
     "content_scripts": [
         {
-            "matches": ["https://*.youtube.com/*"],
+            "matches": ["https://www.youtube.com/*"],
             "js": ["contentscript.js"],
-            "run_at": "document_idle"
+            "run_at": "document_idle",
+            "all_frames": true
         }
     ],
 

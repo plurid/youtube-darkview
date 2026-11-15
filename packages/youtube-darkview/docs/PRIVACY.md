@@ -4,26 +4,23 @@ What the extension knows, where it goes, and what each planned stage changes. Th
 made by the shipped v1.0.x and kept by Stage 1: **nothing about the user or their watching
 leaves the browser.**
 
-## Today (v1.0.x, shipped)
+## 1.0.x (shipped)
 
-- The only permission is `storage`, holding one small preferences object
-  (`mode`, `sensitivity`, `intensity`) in `chrome.storage.local`.
+- The only permission is `storage`, holding one small preferences object in `chrome.storage.local`.
 - No network requests of any kind. No analytics, no telemetry, no error reporting.
-- Video frames are read on-device to compute the inversion and are never stored or
-  transmitted. Activation state is per-page and ephemeral.
+- Video frames are read on-device to compute the inversion and are never stored or transmitted. Activation state is per-page and ephemeral.
 
-## Stage 1 — local storyboard maps (planned; posture unchanged)
+## 1.1.0 (this release): local storyboard maps, rules, embeds
 
-Stage 1 adds fetches of the YouTube watch page and `i.ytimg.com` storyboard sprites — both
-requests to YouTube's own infrastructure, made from the user's browser in the context of a
-video the user is actively watching, indistinguishable in kind from what the player itself
-does when scrubbing. No third party is contacted; nothing is transmitted outward. Computed
-analyses are cached in `chrome.storage.local` (derived numbers about public video content,
-capped at 40 entries, expiring after 8 hours) — local to the browser profile like every
-other extension setting. In incognito contexts (the manifest uses spanning mode) the
-cache is never written, so incognito watch activity leaves no trace on disk. The extension's permission surface does not change.
+Everything above still holds, with these additions, none of which contacts anything but YouTube:
 
-Summary: after Stage 1 the privacy statement above remains true, word for word.
+- **Pre-analysis** (on by default, switchable in the popup) reads the video's seek-preview thumbnails, **only after the user activates Darkview on that video**. The storyboard description comes from the page the user already has open when it describes that video; otherwise from the video's watch page on youtube.com, fetched without cookies. The thumbnails come from `i.ytimg.com`, the same images the player loads when scrubbing. These are requests to YouTube's own infrastructure, in the context of a video the user is watching; no third party is contacted and nothing is transmitted outward.
+- **Cache**: the computed analyses (derived numbers about public video content) are kept in `chrome.storage.local`, at most 40 videos, for 8 hours. In incognito contexts (the manifest uses spanning mode) the cache is never written.
+- **Settings**: the shortcut choice, the every-video switch, and channel rules (channel URL paths the user chose, at most 100) are stored with the other preferences in `chrome.storage.local`. They never leave the browser.
+- **Embeds**: the content script also runs inside YouTube players embedded on other sites (`www.youtube.com/embed/` frames). It reads nothing from the embedding page and behaves there exactly as on YouTube.
+- The permission surface is narrower than 1.0.x: the content script matches only `www.youtube.com` (not every youtube.com subdomain); `storage` remains the only permission.
+
+Summary: nothing about the user or their watching leaves the browser.
 
 ## Stage 2 — community map service (not committed; what it would change)
 

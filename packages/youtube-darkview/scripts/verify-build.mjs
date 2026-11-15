@@ -68,7 +68,9 @@ const assertBundleSize = async (filename, rawLimit, gzipLimit) => {
     }
 };
 
-await assertBundleSize('contentscript.js', 25_000, 8_000);
+// 1.1.0 adds the device-resolution renderer, change detection, activation
+// rules, and embeds (about 35 KB / 12 KB); the budget keeps hotfix room
+await assertBundleSize('contentscript.js', 45_000, 15_000);
 await assertBundleSize('popup.js', 450_000, 140_000);
 
 const archivePath = path.join(

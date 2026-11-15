@@ -2,6 +2,12 @@ export const SETTINGS_STORAGE_KEY = 'youtubeDarkviewOptions';
 
 export type DarkviewMode = 'adaptive' | 'always';
 export type DarkviewSensitivity = 'low' | 'balanced' | 'high';
+/**
+ * Alt+D is also Chrome's "focus address bar" on Windows and Linux; users who
+ * rely on that pick Alt+Shift+D, or turn the shortcut off.
+ */
+export type DarkviewShortcut = 'alt-d' | 'alt-shift-d' | 'off';
+export type ChannelRule = 'always' | 'never';
 
 export interface DarkviewSettings {
     version: 2;
@@ -9,7 +15,15 @@ export interface DarkviewSettings {
     sensitivity: DarkviewSensitivity;
     intensity: number;
     preanalysis: boolean;
+    shortcut: DarkviewShortcut;
+    /** switch on for every video */
+    autoActivate: boolean;
+    /** channel URL path (`/@handle`, `/channel/id`) to always or never */
+    channelRules: Record<string, ChannelRule>;
 }
+
+export const SHORTCUTS: readonly DarkviewShortcut[] = ['alt-d', 'alt-shift-d', 'off'];
+export const MAX_CHANNEL_RULES = 100;
 
 export const DEFAULT_SETTINGS: Readonly<DarkviewSettings> = Object.freeze({
     version: 2,
@@ -17,6 +31,9 @@ export const DEFAULT_SETTINGS: Readonly<DarkviewSettings> = Object.freeze({
     sensitivity: 'balanced',
     intensity: 0.9,
     preanalysis: true,
+    shortcut: 'alt-d',
+    autoActivate: false,
+    channelRules: Object.freeze({}) as Record<string, ChannelRule>,
 });
 
 type StorageReader = Pick<chrome.storage.StorageArea, 'get'>;
@@ -30,6 +47,29 @@ const isMode = (value: unknown): value is DarkviewMode =>
 
 const isSensitivity = (value: unknown): value is DarkviewSensitivity =>
     value === 'low' || value === 'balanced' || value === 'high';
+
+const isShortcut = (value: unknown): value is DarkviewShortcut =>
+    value === 'alt-d' || value === 'alt-shift-d' || value === 'off';
+
+/** Lower-cased, trimmed, at most MAX_CHANNEL_RULES (the newest kept). */
+export const normalizeChannelRules = (value: unknown): Record<string, ChannelRule> => {
+    if (!isRecord(value) || Array.isArray(value)) {
+        return {};
+    }
+    const rules: Record<string, ChannelRule> = {};
+    const entries = Object.entries(value).slice(-MAX_CHANNEL_RULES);
+    for (const [key, rule] of entries) {
+        const channel = key.trim().toLowerCase();
+        if (
+            channel.startsWith('/') &&
+            channel.length <= 200 &&
+            (rule === 'always' || rule === 'never')
+        ) {
+            rules[channel] = rule;
+        }
+    }
+    return rules;
+};
 
 const clampIntensity = (value: unknown): number => {
     if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -52,9 +92,11 @@ const migrateThreshold = (value: unknown): DarkviewSensitivity => {
     return 'balanced';
 };
 
+const defaults = (): DarkviewSettings => ({ ...DEFAULT_SETTINGS, channelRules: {} });
+
 export const normalizeSettings = (value: unknown): DarkviewSettings => {
     if (!isRecord(value)) {
-        return { ...DEFAULT_SETTINGS };
+        return defaults();
     }
 
     if (value.version === 2) {
@@ -69,6 +111,12 @@ export const normalizeSettings = (value: unknown): DarkviewSettings => {
                 typeof value.preanalysis === 'boolean'
                     ? value.preanalysis
                     : DEFAULT_SETTINGS.preanalysis,
+            shortcut: isShortcut(value.shortcut) ? value.shortcut : DEFAULT_SETTINGS.shortcut,
+            autoActivate:
+                typeof value.autoActivate === 'boolean'
+                    ? value.autoActivate
+                    : DEFAULT_SETTINGS.autoActivate,
+            channelRules: normalizeChannelRules(value.channelRules),
         };
     }
 
@@ -79,10 +127,13 @@ export const normalizeSettings = (value: unknown): DarkviewSettings => {
             sensitivity: migrateThreshold(value.threshold),
             intensity: DEFAULT_SETTINGS.intensity,
             preanalysis: DEFAULT_SETTINGS.preanalysis,
+            shortcut: DEFAULT_SETTINGS.shortcut,
+            autoActivate: DEFAULT_SETTINGS.autoActivate,
+            channelRules: {},
         };
     }
 
-    return { ...DEFAULT_SETTINGS };
+    return defaults();
 };
 
 export const loadSettings = async (

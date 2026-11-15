@@ -5,19 +5,42 @@ import userEvent from '@testing-library/user-event';
 import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from '~data/settings';
 
 jest.mock('@plurid/plurid-ui-components-react', () => ({
-    InputSwitch: ({
-        atChange,
-        checked,
-        name,
+    Dropdown: ({
+        atSelect,
+        selectables,
+        selected,
     }: {
-        atChange: () => void;
-        checked: boolean;
-        name: string;
+        atSelect: (selection: string | { id: string; value: string }) => void;
+        selectables: (string | { id: string; value: string })[];
+        selected: string | { id: string; value: string };
     }) => (
-        <button type="button" aria-pressed={checked} onClick={atChange}>
-            {name}
-        </button>
+        <select
+            aria-label={
+                selectables.some((item) => typeof item !== 'string') ? 'shortcut' : 'this channel'
+            }
+            value={typeof selected === 'string' ? selected : selected.id}
+            onChange={(event) => {
+                const choice = selectables.find(
+                    (item) =>
+                        (typeof item === 'string' ? item : item.id) === event.currentTarget.value,
+                );
+                atSelect(choice ?? event.currentTarget.value);
+            }}
+        >
+            {selectables.map((item) =>
+                typeof item === 'string' ? (
+                    <option key={item} value={item}>
+                        {item}
+                    </option>
+                ) : (
+                    <option key={item.id} value={item.id}>
+                        {item.value}
+                    </option>
+                ),
+            )}
+        </select>
     ),
+    Switch: ({ checked }: { checked: boolean }) => <span data-checked={checked} />,
     LinkButton: ({ atClick, text }: { atClick: () => void; text: string }) => (
         <button type="button" onClick={atClick}>
             {text}
@@ -123,7 +146,7 @@ describe('Popup', () => {
         render(<Popup />);
         await screen.findByText(/ready on this page/);
 
-        await user.click(screen.getByRole('button', { name: 'pre-analysis' }));
+        await user.click(screen.getByRole('switch', { name: 'pre-analysis' }));
         await waitFor(() =>
             expect(api.set).toHaveBeenLastCalledWith({
                 [SETTINGS_STORAGE_KEY]: { ...DEFAULT_SETTINGS, preanalysis: false },
@@ -137,7 +160,7 @@ describe('Popup', () => {
             }),
         );
         expect(screen.queryByRole('slider', { name: 'sensitivity' })).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'pre-analysis' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('switch', { name: 'pre-analysis' })).not.toBeInTheDocument();
 
         await user.click(screen.getByRole('button', { name: 'content-aware' }));
         fireEvent.change(screen.getByRole('slider', { name: 'sensitivity' }), {
@@ -161,7 +184,9 @@ describe('Popup', () => {
         render(<Popup />);
         await screen.findByText(/waiting for a video/);
 
-        await user.click(screen.getByRole('button', { name: /deactivate \[⌥ \+ D\]/i }));
+        const page = screen.getByRole('switch', { name: 'this page' });
+        expect(page).toHaveAttribute('aria-checked', 'true');
+        await user.click(page);
         await waitFor(() =>
             expect(api.sendMessage).toHaveBeenLastCalledWith(17, { type: 'TOGGLE' }),
         );
@@ -179,7 +204,7 @@ describe('Popup', () => {
                     resolveMessage = resolve;
                 }),
         );
-        const switchButton = screen.getByRole('button', { name: /activate \[⌥ \+ D\]/i });
+        const switchButton = screen.getByRole('switch', { name: 'this page' });
         fireEvent.click(switchButton);
         fireEvent.click(switchButton);
         resolveMessage?.({ ok: true, status: { active: true, effect: 'applied' } });
@@ -239,7 +264,114 @@ describe('Popup', () => {
         render(<Popup />);
         await screen.findByText(/open a YouTube video/);
 
-        await user.click(screen.getByRole('button', { name: /activate \[⌥ \+ D\]/i }));
+        await user.click(screen.getByRole('switch', { name: 'this page' }));
         expect(await screen.findByRole('alert')).toHaveTextContent('open a YouTube video');
+    });
+
+    it('saves the shortcut choice and shows it in the introduction and the switch', async () => {
+        const api = setChrome();
+        render(<Popup />);
+        await screen.findByText(/press ⌥ \+ D on a YouTube page/);
+
+        fireEvent.change(screen.getByRole('combobox', { name: 'shortcut' }), {
+            target: { value: 'alt-shift-d' },
+        });
+        await waitFor(() =>
+            expect(api.set).toHaveBeenLastCalledWith({
+                [SETTINGS_STORAGE_KEY]: { ...DEFAULT_SETTINGS, shortcut: 'alt-shift-d' },
+            }),
+        );
+        expect(screen.getByText(/press ⌥ \+ ⇧ \+ D/)).toBeInTheDocument();
+        // the page switch names the chosen chord
+        expect(screen.getAllByText('⌥ + ⇧ + D').length).toBeGreaterThan(0);
+
+        fireEvent.change(screen.getByRole('combobox', { name: 'shortcut' }), {
+            target: { value: 'off' },
+        });
+        expect(await screen.findByText(/use the switch below/)).toBeInTheDocument();
+        expect(screen.getByText('no shortcut')).toBeInTheDocument();
+    });
+
+    it('saves the every-video switch and sends a channel rule to the page', async () => {
+        const user = userEvent.setup();
+        const api = setChrome({
+            messageResult: {
+                ok: true,
+                status: {
+                    active: false,
+                    effect: 'off',
+                    channel: { key: '/@lectures', name: 'Lectures' },
+                },
+            },
+        });
+        render(<Popup />);
+        await screen.findByText('Lectures');
+
+        await user.click(screen.getByRole('switch', { name: 'every video' }));
+        await waitFor(() =>
+            expect(api.set).toHaveBeenLastCalledWith({
+                [SETTINGS_STORAGE_KEY]: { ...DEFAULT_SETTINGS, autoActivate: true },
+            }),
+        );
+
+        fireEvent.change(screen.getByRole('combobox', { name: 'this channel' }), {
+            target: { value: 'always' },
+        });
+        await waitFor(() =>
+            expect(api.sendMessage).toHaveBeenLastCalledWith(17, {
+                type: 'APPLY_CHANNEL_RULE',
+                channelKey: '/@lectures',
+                rule: 'always',
+            }),
+        );
+    });
+
+    it('stores a channel rule itself when the page does not answer', async () => {
+        const api = setChrome({
+            messageResult: {
+                ok: true,
+                status: { active: false, effect: 'off', channel: { key: '/@lectures', name: '' } },
+            },
+        });
+        render(<Popup />);
+        await screen.findByText('/@lectures');
+        api.sendMessage.mockRejectedValueOnce(new Error('No receiver'));
+
+        fireEvent.change(screen.getByRole('combobox', { name: 'this channel' }), {
+            target: { value: 'never' },
+        });
+        await waitFor(() =>
+            expect(api.set).toHaveBeenLastCalledWith({
+                [SETTINGS_STORAGE_KEY]: {
+                    ...DEFAULT_SETTINGS,
+                    channelRules: { '/@lectures': 'never' },
+                },
+            }),
+        );
+    });
+
+    it('saves a slider once the drag rests, not on every step', async () => {
+        const api = setChrome();
+        const { unmount } = render(<Popup />);
+        await screen.findByText(/ready on this page/);
+
+        const intensity = screen.getByRole('slider', { name: 'intensity' });
+        fireEvent.change(intensity, { target: { value: '0.85' } });
+        fireEvent.change(intensity, { target: { value: '0.8' } });
+        fireEvent.change(intensity, { target: { value: '0.75' } });
+        expect(api.set).not.toHaveBeenCalled();
+        await waitFor(() =>
+            expect(api.set).toHaveBeenCalledWith({
+                [SETTINGS_STORAGE_KEY]: { ...DEFAULT_SETTINGS, intensity: 0.75 },
+            }),
+        );
+        expect(api.set).toHaveBeenCalledTimes(1);
+
+        // a change still waiting when the popup closes is written anyway
+        fireEvent.change(intensity, { target: { value: '0.7' } });
+        unmount();
+        expect(api.set).toHaveBeenLastCalledWith({
+            [SETTINGS_STORAGE_KEY]: { ...DEFAULT_SETTINGS, intensity: 0.7 },
+        });
     });
 });

@@ -1,5 +1,8 @@
 import { measureLightness, type PixelFrame } from './blocks';
+import { videoIdFromUrl } from './page';
 import { buildSegments, GateTimeline, type TimelineSample } from './timeline';
+
+export { videoIdFromUrl };
 
 export interface StoryboardLevel {
     width: number;
@@ -14,6 +17,8 @@ export interface StoryboardLevel {
 export interface StoryboardIO {
     fetchText(url: string): Promise<string>;
     spriteFrames(url: string, level: StoryboardLevel): Promise<PixelFrame[]>;
+    /** the page's own inline scripts, read before any request is made */
+    pageScripts?(): Iterable<string>;
 }
 
 // storyboard frames match the analysis budget the engine has always used;
@@ -42,19 +47,6 @@ const isAllowedSpriteBase = (baseUrl: string): boolean => {
         );
     } catch {
         return false;
-    }
-};
-
-export const videoIdFromUrl = (href: string): string | undefined => {
-    try {
-        const url = new URL(href);
-        const watchId = url.searchParams.get('v');
-        if (watchId) {
-            return watchId;
-        }
-        return /^\/shorts\/([\w-]{6,})/.exec(url.pathname)?.[1];
-    } catch {
-        return undefined;
     }
 };
 
@@ -156,12 +148,11 @@ export const parseStoryboardSpec = (
     );
     const spriteUrls: string[] = [];
     for (let sprite = 0; sprite < spriteCount; sprite += 1) {
-        spriteUrls.push(
-            baseUrl
-                .replace('$L', String(level.index))
-                .replace('$N', level.name)
-                .replace('$M', String(sprite)) + `&sigh=${encodeURIComponent(level.sigh)}`,
-        );
+        const spriteBase = baseUrl
+            .replace('$L', String(level.index))
+            .replace('$N', level.name)
+            .replace('$M', String(sprite));
+        spriteUrls.push(`${spriteBase}&sigh=${encodeURIComponent(level.sigh)}`);
     }
 
     return {
@@ -175,7 +166,38 @@ export const parseStoryboardSpec = (
     };
 };
 
+const DECLARED_VIDEO_ID = /"videoDetails"\s*:\s*\{\s*"videoId"\s*:\s*"([\w-]+)"/;
+
+/**
+ * The storyboard of the requested video from the page's own player
+ * response, when it describes that video: true on a direct page load, false
+ * after in-page navigation (the inline response still names the first video).
+ */
+export const inlineStoryboard = (
+    scripts: Iterable<string>,
+    videoId: string,
+): { spec: string; duration: number } | undefined => {
+    for (const text of scripts) {
+        if (!text.includes('playerStoryboardSpecRenderer')) {
+            continue;
+        }
+        if (DECLARED_VIDEO_ID.exec(text)?.[1] !== videoId) {
+            continue;
+        }
+        const extracted = extractStoryboard(text);
+        if (extracted) {
+            return extracted;
+        }
+    }
+    return undefined;
+};
+
 const browserIO: StoryboardIO = {
+    pageScripts: function* () {
+        for (const script of document.querySelectorAll('script')) {
+            yield script.textContent ?? '';
+        }
+    },
     fetchText: async (url) => {
         const response = await fetch(url, { credentials: 'omit' });
         if (!response.ok) {
@@ -226,10 +248,15 @@ export const fetchStoryboardAnalysis = async (
     io: StoryboardIO = browserIO,
 ): Promise<StoryboardAnalysis | undefined> => {
     try {
-        const html = await io.fetchText(
-            `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
-        );
-        const extracted = extractStoryboard(html);
+        // the page usually already holds this video's storyboard; fetch the
+        // ~1 MB watch page only when it does not
+        const extracted =
+            inlineStoryboard(io.pageScripts?.() ?? [], videoId) ??
+            extractStoryboard(
+                await io.fetchText(
+                    `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`,
+                ),
+            );
         if (!extracted) {
             return undefined;
         }

@@ -4,6 +4,7 @@ import type { PixelFrame } from '~contentscript/blocks';
 import {
     extractStoryboard,
     fetchGateTimeline,
+    inlineStoryboard,
     parseStoryboardSpec,
     type StoryboardIO,
     videoIdFromUrl,
@@ -130,6 +131,31 @@ describe('gate timeline fetching', () => {
     const html = (spec: string, duration: number): string =>
         `"playerStoryboardSpecRenderer":{"spec":"${spec}"},"lengthSeconds":"${duration}"`;
     const smallSpec = 'https://i.ytimg.com/sb/abc/sb_L$L/$N.jpg?sqp=T|4#4#4#2#2#10000#M$M#rs$S';
+
+    it('uses the page’s own player response for its video, and fetches otherwise', async () => {
+        const inline = `var ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},${html(smallSpec, 40)}};`;
+        const spriteFrames = jest.fn(async () => [solidFrame(255)]);
+        const io: StoryboardIO = {
+            pageScripts: () => ['var other = 1;', inline],
+            fetchText: jest.fn(async () => html(smallSpec, 40)),
+            spriteFrames,
+        };
+        expect(await fetchGateTimeline('abc', io)).toBeDefined();
+        expect(io.fetchText).not.toHaveBeenCalled();
+
+        // after in-page navigation the inline response describes the first video
+        expect(await fetchGateTimeline('def', io)).toBeDefined();
+        expect(io.fetchText).toHaveBeenCalledWith('https://www.youtube.com/watch?v=def');
+
+        expect(inlineStoryboard([inline], 'abc')?.duration).toBe(40);
+        expect(inlineStoryboard([inline], 'xyz')).toBeUndefined();
+        expect(
+            inlineStoryboard(
+                ['"videoDetails":{"videoId":"abc"},"playerStoryboardSpecRenderer"'],
+                'abc',
+            ),
+        ).toBeUndefined();
+    });
 
     it('measures every storyboard frame into a queryable timeline', async () => {
         const io: StoryboardIO = {

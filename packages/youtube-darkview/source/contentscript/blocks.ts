@@ -181,14 +181,107 @@ const protectPhotoRegions = (
     return protectedBlocks;
 };
 
-export const invertLightBlocks = (
+// letterbox and pillarbox bars: whole edge columns or rows of near-black.
+// Without this, a block bordering the slide that holds only bar pixels flips
+// them as "dark ink" and paints a white strip down the slide's edge (measured
+// on a pillarboxed lecture, 2026-11-15)
+const BAR_MAX_LUMINANCE = 24;
+const BAR_MIN_SHARE = 0.97;
+
+/** The picture inside any black bars, in analysis pixels; right and bottom exclusive. */
+export interface ContentRect {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+}
+
+const findContent = (frame: PixelFrame): ContentRect => {
+    const { data, height, width } = frame;
+    const dark = (x: number, y: number): boolean => {
+        const index = (y * width + x) * 4;
+        return (
+            (2126 * (data[index] ?? 0) +
+                7152 * (data[index + 1] ?? 0) +
+                722 * (data[index + 2] ?? 0)) /
+                10000 <=
+            BAR_MAX_LUMINANCE
+        );
+    };
+    const barColumn = (x: number): boolean => {
+        let darkCount = 0;
+        let sampled = 0;
+        for (let y = 0; y < height; y += 2) {
+            sampled += 1;
+            darkCount += dark(x, y) ? 1 : 0;
+        }
+        return darkCount >= sampled * BAR_MIN_SHARE;
+    };
+    const barRow = (y: number): boolean => {
+        let darkCount = 0;
+        let sampled = 0;
+        for (let x = 0; x < width; x += 2) {
+            sampled += 1;
+            darkCount += dark(x, y) ? 1 : 0;
+        }
+        return darkCount >= sampled * BAR_MIN_SHARE;
+    };
+
+    // a bar never covers more than a third of a side: a dark picture is not all bars
+    const maxSideX = Math.floor(width / 3);
+    const maxSideY = Math.floor(height / 3);
+    let left = 0;
+    while (left < maxSideX && barColumn(left)) {
+        left += 1;
+    }
+    let right = width;
+    while (right > width - maxSideX && barColumn(right - 1)) {
+        right -= 1;
+    }
+    let top = 0;
+    while (top < maxSideY && barRow(top)) {
+        top += 1;
+    }
+    let bottom = height;
+    while (bottom > height - maxSideY && barRow(bottom - 1)) {
+        bottom -= 1;
+    }
+    return { left, top, right, bottom };
+};
+
+/** How a block is treated when the decisions are applied. */
+export const BLOCK_UNTOUCHED = 0;
+export const BLOCK_QUALIFIED = 1;
+export const BLOCK_BORDER = 2;
+
+/**
+ * The per-block outcome of analyzing one frame. Analysis always runs at the
+ * resolution the thresholds were calibrated for (the player's CSS size with
+ * 20 px blocks); the decisions can then be applied to the same frame at any
+ * output resolution without changing which blocks invert.
+ */
+export interface BlockDecisions {
+    analysisWidth: number;
+    analysisHeight: number;
+    blockSize: number;
+    blocksWide: number;
+    blocksHigh: number;
+    /** BLOCK_UNTOUCHED, BLOCK_QUALIFIED, or BLOCK_BORDER per block, row-major */
+    kinds: Uint8Array;
+    /** the picture inside any letterbox or pillarbox bars; nothing outside is inverted */
+    content: ContentRect;
+    invertedBlocks: number;
+    protection: Uint8Array;
+}
+
+export const analyzeBlocks = (
     frame: PixelFrame,
-    options: BlockInversionOptions,
+    options: Pick<BlockInversionOptions, 'blockFraction' | 'blockSize'>,
     previousProtection?: Uint8Array,
-): BlockInversionResult => {
+): BlockDecisions => {
     validateFrame(frame);
     const { data, height, width } = frame;
-    const { blockFraction, blockSize, intensity } = options;
+    const { blockFraction, blockSize } = options;
     if (blockSize < 1) {
         throw new Error('Invalid block size');
     }
@@ -284,53 +377,213 @@ export const invertLightBlocks = (
         return false;
     };
 
+    const kinds = new Uint8Array(gridSize);
     for (let blockY = 0; blockY < blocksHigh; blockY += 1) {
-        const startY = blockY * blockSize;
-        const endY = Math.min(startY + blockSize, height);
-
         for (let blockX = 0; blockX < blocksWide; blockX += 1) {
             const block = blockY * blocksWide + blockX;
             if (protectedBlocks[block] === 1) {
                 continue;
             }
-            const isQualified = qualified[block] === 1;
-            // a block bordering an inverted region flips only its unambiguous
-            // background pixels, so the background darkens seamlessly up to
-            // photo and diagram edges without ever touching their content
-            const isBorder = !isQualified && hasQualifiedNeighbor(blockX, blockY);
-            if (!isQualified && !isBorder) {
-                continue;
-            }
-
-            const startX = blockX * blockSize;
-            const endX = Math.min(startX + blockSize, width);
-            for (let y = startY; y < endY; y += 1) {
-                let index = (y * width + startX) * 4;
-                for (let x = startX; x < endX; x += 1, index += 4) {
-                    const red = data[index] ?? 0;
-                    const green = data[index + 1] ?? 0;
-                    const blue = data[index + 2] ?? 0;
-                    if (!isBackground(red, green, blue)) {
-                        const chroma = Math.max(red, green, blue) - Math.min(red, green, blue);
-                        if (chroma > NEUTRAL_INK_MAX_CHROMA) {
-                            continue;
-                        }
-                        if (isBorder) {
-                            const luminance = (2126 * red + 7152 * green + 722 * blue) / 10000;
-                            if (luminance > DARK_INK_MAX_LUMINANCE) {
-                                continue;
-                            }
-                        }
-                    }
-                    data[index] = (255 - red) * intensity;
-                    data[index + 1] = (255 - green) * intensity;
-                    data[index + 2] = (255 - blue) * intensity;
-                }
+            if (qualified[block] === 1) {
+                kinds[block] = BLOCK_QUALIFIED;
+            } else if (hasQualifiedNeighbor(blockX, blockY)) {
+                // a block bordering an inverted region flips only its unambiguous
+                // background pixels, so the background darkens seamlessly up to
+                // photo and diagram edges without ever touching their content
+                kinds[block] = BLOCK_BORDER;
             }
         }
     }
 
-    return { invertedBlocks, protection: protectedBlocks };
+    return {
+        analysisWidth: width,
+        analysisHeight: height,
+        blockSize,
+        blocksWide,
+        blocksHigh,
+        kinds,
+        content: findContent(frame),
+        invertedBlocks,
+        protection: protectedBlocks,
+    };
+};
+
+/** Output edges of the analysis blocks: rounded, so every output pixel belongs to exactly one block. */
+const blockEdges = (
+    blocks: number,
+    blockSize: number,
+    analysisSize: number,
+    outputSize: number,
+) => {
+    const edges = new Int32Array(blocks + 1);
+    const scale = outputSize / analysisSize;
+    for (let index = 0; index <= blocks; index += 1) {
+        edges[index] = Math.min(
+            outputSize,
+            Math.round(Math.min(index * blockSize, analysisSize) * scale),
+        );
+    }
+    return edges;
+};
+
+/**
+ * Applies the decisions to a frame of the same picture at any resolution:
+ * the per-pixel keying (background, neutral ink in qualified blocks, dark
+ * ink at borders) is color-only, so it is the same rule at every scale.
+ */
+export interface ApplyOptions {
+    /**
+     * Make every pixel that is not inverted transparent, so an overlay shows
+     * only its inversions and the live video everywhere else: photographs,
+     * faces, and moving insets stay native, and only the inverted regions
+     * depend on the overlay being current.
+     */
+    transparentUntouched?: boolean;
+    /**
+     * The frame is only part of the output: its top-left corner sits at
+     * `origin` inside an output of `outputSize`. Used to redraw the blocks
+     * under a small change without touching the rest of the canvas.
+     */
+    origin?: { x: number; y: number };
+    outputSize?: { width: number; height: number };
+}
+
+export interface OutputRect {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+/**
+ * The output rectangle covering every block that touches an area given in
+ * analysis pixels, grown by `marginBlocks` blocks on each side, on the same
+ * rounded block edges the full output uses.
+ */
+export const outputRectForArea = (
+    decisions: BlockDecisions,
+    outputWidth: number,
+    outputHeight: number,
+    area: { x: number; y: number; width: number; height: number },
+    marginBlocks = 1,
+): OutputRect => {
+    const { blockSize, blocksHigh, blocksWide } = decisions;
+    const firstX = Math.max(0, Math.floor(area.x / blockSize) - marginBlocks);
+    const firstY = Math.max(0, Math.floor(area.y / blockSize) - marginBlocks);
+    const lastX = Math.min(blocksWide, Math.ceil((area.x + area.width) / blockSize) + marginBlocks);
+    const lastY = Math.min(
+        blocksHigh,
+        Math.ceil((area.y + area.height) / blockSize) + marginBlocks,
+    );
+    const edgesX = blockEdges(blocksWide, blockSize, decisions.analysisWidth, outputWidth);
+    const edgesY = blockEdges(blocksHigh, blockSize, decisions.analysisHeight, outputHeight);
+    const x = edgesX[firstX] ?? 0;
+    const y = edgesY[firstY] ?? 0;
+    return {
+        x,
+        y,
+        width: Math.max(0, (edgesX[lastX] ?? outputWidth) - x),
+        height: Math.max(0, (edgesY[lastY] ?? outputHeight) - y),
+    };
+};
+
+export const applyBlockDecisions = (
+    frame: PixelFrame,
+    decisions: BlockDecisions,
+    intensity: number,
+    { transparentUntouched = false, origin, outputSize }: ApplyOptions = {},
+): void => {
+    validateFrame(frame);
+    const { data, height, width } = frame;
+    const originX = origin?.x ?? 0;
+    const originY = origin?.y ?? 0;
+    const outputWidth = outputSize?.width ?? width;
+    const outputHeight = outputSize?.height ?? height;
+    const { blocksHigh, blocksWide, blockSize, content, kinds } = decisions;
+    const edgesX = blockEdges(blocksWide, blockSize, decisions.analysisWidth, outputWidth);
+    const edgesY = blockEdges(blocksHigh, blockSize, decisions.analysisHeight, outputHeight);
+    // the picture inside the bars, in this frame's coordinates
+    const scaleX = outputWidth / decisions.analysisWidth;
+    const scaleY = outputHeight / decisions.analysisHeight;
+    const contentLeft = Math.round(content.left * scaleX) - originX;
+    const contentRight = Math.round(content.right * scaleX) - originX;
+    const contentTop = Math.round(content.top * scaleY) - originY;
+    const contentBottom = Math.round(content.bottom * scaleY) - originY;
+
+    for (let blockY = 0; blockY < blocksHigh; blockY += 1) {
+        // the block's rows inside this frame, in frame coordinates
+        const startY = Math.max(0, (edgesY[blockY] ?? 0) - originY);
+        const endY = Math.min(height, (edgesY[blockY + 1] ?? outputHeight) - originY);
+        if (startY >= endY) {
+            continue;
+        }
+
+        for (let blockX = 0; blockX < blocksWide; blockX += 1) {
+            const startX = Math.max(0, (edgesX[blockX] ?? 0) - originX);
+            const endX = Math.min(width, (edgesX[blockX + 1] ?? outputWidth) - originX);
+            if (startX >= endX) {
+                continue;
+            }
+            const kind = kinds[blockY * blocksWide + blockX];
+
+            if (kind !== BLOCK_QUALIFIED && kind !== BLOCK_BORDER) {
+                if (transparentUntouched) {
+                    for (let y = startY; y < endY; y += 1) {
+                        const rowEnd = (y * width + endX) * 4;
+                        for (let alpha = (y * width + startX) * 4 + 3; alpha < rowEnd; alpha += 4) {
+                            data[alpha] = 0;
+                        }
+                    }
+                }
+                continue;
+            }
+            const isBorder = kind === BLOCK_BORDER;
+
+            for (let y = startY; y < endY; y += 1) {
+                const inRows = y >= contentTop && y < contentBottom;
+                let index = (y * width + startX) * 4;
+                for (let x = startX; x < endX; x += 1, index += 4) {
+                    if (!inRows || x < contentLeft || x >= contentRight) {
+                        // a bar: left as it is
+                        if (transparentUntouched) {
+                            data[index + 3] = 0;
+                        }
+                        continue;
+                    }
+                    const red = data[index] ?? 0;
+                    const green = data[index + 1] ?? 0;
+                    const blue = data[index + 2] ?? 0;
+                    let flip = true;
+                    if (!isBackground(red, green, blue)) {
+                        const chroma = Math.max(red, green, blue) - Math.min(red, green, blue);
+                        if (chroma > NEUTRAL_INK_MAX_CHROMA) {
+                            flip = false;
+                        } else if (isBorder) {
+                            const luminance = (2126 * red + 7152 * green + 722 * blue) / 10000;
+                            flip = luminance <= DARK_INK_MAX_LUMINANCE;
+                        }
+                    }
+                    if (flip) {
+                        data[index] = (255 - red) * intensity;
+                        data[index + 1] = (255 - green) * intensity;
+                        data[index + 2] = (255 - blue) * intensity;
+                    } else if (transparentUntouched) {
+                        data[index + 3] = 0;
+                    }
+                }
+            }
+        }
+    }
+};
+
+export const invertLightBlocks = (
+    frame: PixelFrame,
+    options: BlockInversionOptions,
+    previousProtection?: Uint8Array,
+): BlockInversionResult => {
+    const decisions = analyzeBlocks(frame, options, previousProtection);
+    applyBlockDecisions(frame, decisions, options.intensity);
+    return { invertedBlocks: decisions.invertedBlocks, protection: decisions.protection };
 };
 
 export class FrameGate {

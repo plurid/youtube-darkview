@@ -99,6 +99,25 @@ export const StatusText = styled.p<{ $error?: boolean }>`
     white-space: pre-line;
 `;
 
-export const inputStyle = {
-    width: '250px',
-};
+/** Wraps the UI kit's switch so the whole control is one keyboard-reachable button. */
+export const SwitchButton = styled.button`
+    justify-self: end;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+
+    &:focus-visible {
+        outline: 2px solid white;
+        outline-offset: 3px;
+        border-radius: 20px;
+    }
+`;
+
+/** The thin line between groups of controls, as in YouTube Side's popup. */
+export const Divider = styled.hr`
+    width: 250px;
+    margin: 4px 0;
+    border: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.15);
+`;

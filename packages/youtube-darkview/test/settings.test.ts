@@ -29,6 +29,9 @@ describe('settings', () => {
             sensitivity: 'high',
             intensity: 1,
             preanalysis: true,
+            shortcut: 'alt-d',
+            autoActivate: false,
+            channelRules: {},
         });
 
         expect(
@@ -57,7 +60,47 @@ describe('settings', () => {
             sensitivity,
             intensity: DEFAULT_SETTINGS.intensity,
             preanalysis: true,
+            shortcut: 'alt-d',
+            autoActivate: false,
+            channelRules: {},
         });
+    });
+
+    it('normalizes the shortcut, the every-video switch, and channel rules', () => {
+        expect(
+            normalizeSettings({
+                ...DEFAULT_SETTINGS,
+                shortcut: 'alt-shift-d',
+                autoActivate: true,
+                channelRules: {
+                    ' /@Lectures ': 'always',
+                    '/channel/UCabc': 'never',
+                    '/@bad': 'sometimes',
+                    'no-slash': 'always',
+                },
+            }),
+        ).toMatchObject({
+            shortcut: 'alt-shift-d',
+            autoActivate: true,
+            channelRules: { '/@lectures': 'always', '/channel/ucabc': 'never' },
+        });
+        expect(
+            normalizeSettings({
+                ...DEFAULT_SETTINGS,
+                shortcut: 'ctrl-d',
+                autoActivate: 'yes',
+                channelRules: [],
+            }),
+        ).toMatchObject({ shortcut: 'alt-d', autoActivate: false, channelRules: {} });
+
+        const many = Object.fromEntries(
+            Array.from({ length: 130 }, (_, index) => [`/@channel${index}`, 'always']),
+        );
+        const rules = normalizeSettings({ ...DEFAULT_SETTINGS, channelRules: many }).channelRules;
+        expect(Object.keys(rules)).toHaveLength(100);
+        // the newest rules are kept
+        expect(rules['/@channel129']).toBe('always');
+        expect(rules['/@channel0']).toBeUndefined();
     });
 
     it('respects an explicit pre-analysis choice and defaults anything else', () => {

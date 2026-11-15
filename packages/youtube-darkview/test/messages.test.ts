@@ -7,6 +7,26 @@ describe('message validation', () => {
         expect(isDarkviewRequest({ type: 'GET_STATE' })).toBe(true);
         expect(isDarkviewRequest({ type: 'TOGGLE' })).toBe(true);
         expect(isDarkviewRequest({ type: 'DELETE' })).toBe(false);
+        expect(
+            isDarkviewRequest({
+                type: 'APPLY_CHANNEL_RULE',
+                channelKey: '/@lectures',
+                rule: 'always',
+            }),
+        ).toBe(true);
+        expect(
+            isDarkviewRequest({ type: 'APPLY_CHANNEL_RULE', channelKey: '/@lectures', rule: null }),
+        ).toBe(true);
+        expect(
+            isDarkviewRequest({
+                type: 'APPLY_CHANNEL_RULE',
+                channelKey: 'lectures',
+                rule: 'always',
+            }),
+        ).toBe(false);
+        expect(
+            isDarkviewRequest({ type: 'APPLY_CHANNEL_RULE', channelKey: '/@x', rule: 'sometimes' }),
+        ).toBe(false);
         expect(isDarkviewRequest({})).toBe(false);
         expect(isDarkviewRequest(null)).toBe(false);
     });

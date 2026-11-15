@@ -22,6 +22,8 @@ Two access paths, and why we use the second:
    the duration from `"lengthSeconds":"…"`. Unescape the spec by JSON-parsing the quoted
    capture. The video id comes from the page URL (`watch?v=` query, `/shorts/{id}` path).
 
+**Since 1.1.0 the page is read first:** a direct page load already carries the player response in a `<script>` tag (readable from the content script's isolated world as text); `inlineStoryboard` uses it when its `"videoDetails":{"videoId":…}` names the requested video, and falls back to the watch-page fetch otherwise (after in-page navigation the inline response still describes the first video). The common case of opening a lecture link therefore costs no extra ~1.1 MB page download.
+
 ## Spec grammar
 
 ```

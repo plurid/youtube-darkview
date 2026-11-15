@@ -37,6 +37,7 @@
         "build:development": "pnpm clean && webpack --mode development",
         "build": "pnpm clean && webpack --mode production",
         "verify:build": "node scripts/verify-build.mjs",
+        "test:live": "pnpm build && node scripts/live/e2e.mjs",
         "package": "pnpm build && node scripts/package.mjs && pnpm verify:build",
         "distribute": "pnpm package",
         "check": "pnpm peers check && pnpm lint && pnpm typecheck && pnpm test:coverage && pnpm package"
@@ -65,6 +66,7 @@
         "html-webpack-plugin": "5.6.7",
         "jest": "30.4.2",
         "jest-environment-jsdom": "30.4.1",
+        "puppeteer-core": "24.43.1",
         "terser-webpack-plugin": "5.6.1",
         "ts-jest": "29.4.12",
         "ts-loader": "9.6.2",

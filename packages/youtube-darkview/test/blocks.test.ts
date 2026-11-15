@@ -1,9 +1,12 @@
 import { describe, expect, it } from '@jest/globals';
 
 import {
+    analyzeBlocks,
+    applyBlockDecisions,
     FrameGate,
     invertLightBlocks,
     measureLightness,
+    outputRectForArea,
     type PixelFrame,
     SENSITIVITY_PROFILES,
 } from '~contentscript/blocks';
@@ -271,6 +274,208 @@ describe('block inversion', () => {
                 { ...options, blockSize: 0 },
             ),
         ).toThrow('Invalid block size');
+    });
+});
+
+const upscale = (frame: PixelFrame, factor: number): PixelFrame =>
+    frameOf(frame.width * factor, frame.height * factor, (x, y) =>
+        at(frame, Math.floor(x / factor), Math.floor(y / factor)),
+    );
+
+const cloneFrame = (frame: PixelFrame): PixelFrame => ({
+    data: new Uint8ClampedArray(frame.data as Uint8ClampedArray),
+    width: frame.width,
+    height: frame.height,
+});
+
+// a slide: white background, dark text strokes, a colored accent, and a
+// textured gray photo, so every block kind and every pixel rule is exercised
+const slide = frameOf(60, 40, (x, y) => {
+    if (x >= 36 && x < 56 && y >= 8 && y < 32) {
+        const tone = 90 + ((x * 37 + y * 53) % 80);
+        return [tone, tone, tone];
+    }
+    if (y % 6 === 2 && x > 4 && x < 30 && x % 3 !== 0) {
+        return [24, 24, 24];
+    }
+    if (x >= 8 && x < 12 && y >= 30 && y < 34) {
+        return [30, 140, 220];
+    }
+    return [248, 248, 248];
+});
+
+describe('analysis and output at different resolutions', () => {
+    const slideOptions = { blockFraction: 0.5, blockSize: 4, intensity: 0.9 };
+
+    it('matches the original output exactly when the output is an integer upscale', () => {
+        const expected = cloneFrame(slide);
+        invertLightBlocks(expected, slideOptions);
+
+        for (const factor of [2, 3]) {
+            const decisions = analyzeBlocks(slide, slideOptions);
+            const output = upscale(slide, factor);
+            applyBlockDecisions(output, decisions, slideOptions.intensity);
+            expect(Array.from(output.data)).toEqual(Array.from(upscale(expected, factor).data));
+        }
+    });
+
+    it('covers every output pixel exactly once at a fractional scale', () => {
+        const white = frameOf(23, 17, () => [255, 255, 255]);
+        const decisions = analyzeBlocks(white, { blockFraction: 0.5, blockSize: 4 });
+        // 23 x 17 analysis frame shown at 1.7266x: 40 x 29 output pixels
+        const output = frameOf(40, 29, () => [255, 255, 255]);
+        applyBlockDecisions(output, decisions, 1);
+
+        // a skipped pixel would stay white, a pixel inverted twice would turn white again
+        for (let y = 0; y < output.height; y += 1) {
+            for (let x = 0; x < output.width; x += 1) {
+                expect(at(output, x, y)).toEqual([0, 0, 0]);
+            }
+        }
+    });
+
+    it('keeps the photo protection of the analysis, whatever the output size', () => {
+        const decisions = analyzeBlocks(slide, slideOptions);
+        const again = analyzeBlocks(slide, slideOptions, decisions.protection);
+        expect(Array.from(again.protection)).toEqual(Array.from(decisions.protection));
+
+        // the textured photo stays exactly as it was at 2x
+        const output = upscale(slide, 2);
+        applyBlockDecisions(output, again, slideOptions.intensity);
+        expect(at(output, 90, 40)).toEqual(at(upscale(slide, 2), 90, 40));
+        // the slide background around it is darkened
+        expect(at(output, 2, 2)).toEqual([6, 6, 6]);
+    });
+});
+
+describe('drawing only the inversions', () => {
+    const alphaAt = (frame: PixelFrame, x: number, y: number) =>
+        frame.data[(y * frame.width + x) * 4 + 3] ?? -1;
+
+    it('leaves every pixel it does not invert transparent, so the live video shows there', () => {
+        const output = cloneFrame(slide);
+        const decisions = analyzeBlocks(slide, { blockFraction: 0.5, blockSize: 4 });
+        applyBlockDecisions(output, decisions, 0.9, { transparentUntouched: true });
+
+        // slide background and text: inverted and opaque
+        expect(alphaAt(output, 2, 2)).toBe(255);
+        expect(at(output, 2, 2)).toEqual([6, 6, 6]);
+        // the photo (protected) and the colored accent (kept by chroma): transparent
+        expect(alphaAt(output, 45, 20)).toBe(0);
+        expect(alphaAt(output, 9, 31)).toBe(0);
+    });
+
+    it('keeps the opaque output by default', () => {
+        const output = cloneFrame(slide);
+        applyBlockDecisions(
+            output,
+            analyzeBlocks(slide, { blockFraction: 0.5, blockSize: 4 }),
+            0.9,
+        );
+        expect(alphaAt(output, 45, 20)).toBe(255);
+    });
+});
+
+describe('redrawing part of the output', () => {
+    const crop = (frame: PixelFrame, x0: number, y0: number, width: number, height: number) =>
+        frameOf(width, height, (x, y) => at(frame, x0 + x, y0 + y));
+
+    it('gives exactly the same pixels as the full output, inside the region', () => {
+        for (const factor of [1, 2]) {
+            const decisions = analyzeBlocks(slide, { blockFraction: 0.5, blockSize: 4 });
+            const full = upscale(slide, factor);
+            applyBlockDecisions(full, decisions, 0.9);
+
+            const outputSize = { width: slide.width * factor, height: slide.height * factor };
+            const rect = outputRectForArea(decisions, outputSize.width, outputSize.height, {
+                x: 6,
+                y: 5,
+                width: 9,
+                height: 6,
+            });
+            const part = crop(upscale(slide, factor), rect.x, rect.y, rect.width, rect.height);
+            applyBlockDecisions(part, decisions, 0.9, { origin: rect, outputSize });
+
+            expect(Array.from(part.data)).toEqual(
+                Array.from(crop(full, rect.x, rect.y, rect.width, rect.height).data),
+            );
+        }
+    });
+
+    it('snaps the region to whole blocks with a margin, clamped to the output', () => {
+        const decisions = analyzeBlocks(slide, { blockFraction: 0.5, blockSize: 4 });
+        // analysis 6..15 x 5..11 touches blocks 1..3 x 1..2; one block of margin each side
+        expect(outputRectForArea(decisions, 60, 40, { x: 6, y: 5, width: 9, height: 6 })).toEqual({
+            x: 0,
+            y: 0,
+            width: 20,
+            height: 16,
+        });
+        expect(
+            outputRectForArea(decisions, 120, 80, { x: 58, y: 38, width: 1, height: 1 }, 0),
+        ).toEqual({
+            x: 112,
+            y: 72,
+            width: 8,
+            height: 8,
+        });
+    });
+});
+
+describe('letterbox and pillarbox bars', () => {
+    // a 4:3 slide inside a 16:9 frame: black bars at the sides, the slide's
+    // edge falling inside a block (x = 13), dark text on the slide
+    const pillarboxed = frameOf(64, 24, (x, y) => {
+        if (x < 13 || x >= 51) {
+            return [0, 0, 0];
+        }
+        if (y === 10 && x > 16 && x < 40) {
+            return [20, 20, 20];
+        }
+        return [250, 250, 250];
+    });
+
+    it('never inverts the bars, whichever kind of block they fall in', () => {
+        const output = cloneFrame(pillarboxed);
+        const decisions = analyzeBlocks(pillarboxed, { blockFraction: 0.5, blockSize: 4 });
+        expect(decisions.content).toEqual({ left: 13, top: 0, right: 51, bottom: 24 });
+        applyBlockDecisions(output, decisions, 1, { transparentUntouched: true });
+
+        for (const x of [0, 8, 12, 51, 63]) {
+            for (const y of [0, 10, 23]) {
+                expect(at(output, x, y)).toEqual([0, 0, 0]);
+                expect(output.data[(y * output.width + x) * 4 + 3]).toBe(0);
+            }
+        }
+        // the slide itself is inverted as before, its text included
+        expect(at(output, 30, 2)).toEqual([5, 5, 5]);
+        expect(at(output, 20, 10)).toEqual([235, 235, 235]);
+    });
+
+    it('finds bars at the top and bottom too, and none on a full-frame picture', () => {
+        const letterboxed = frameOf(20, 20, (_x, y) =>
+            y < 3 || y >= 17 ? [8, 8, 8] : [250, 250, 250],
+        );
+        expect(analyzeBlocks(letterboxed, { blockFraction: 0.5, blockSize: 4 }).content).toEqual({
+            left: 0,
+            top: 3,
+            right: 20,
+            bottom: 17,
+        });
+        expect(analyzeBlocks(slide, { blockFraction: 0.5, blockSize: 4 }).content).toEqual({
+            left: 0,
+            top: 0,
+            right: slide.width,
+            bottom: slide.height,
+        });
+        // a dark picture is not all bars: at most a third of each side is searched
+        const dark = frameOf(30, 30, () => [0, 0, 0]);
+        expect(analyzeBlocks(dark, { blockFraction: 0.5, blockSize: 4 }).content).toEqual({
+            left: 10,
+            top: 10,
+            right: 20,
+            bottom: 20,
+        });
     });
 });
 

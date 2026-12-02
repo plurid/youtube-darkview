@@ -40,7 +40,13 @@ Works in YouTube players embedded on other sites, too.
 
 Privacy
 YouTube Darkview has no analytics and sends nothing to its developer or anyone else. Video frames are processed on your device and never stored or transmitted. Pre-analysis loads the video's seek-preview thumbnails from YouTube itself, only after you switch Darkview on for that video. Your settings stay in your browser's extension storage.
+
+More for YouTube from the same developer: https://watch.plurid.com
 ```
+
+## Homepage
+
+In the listing's homepage field: `https://watch.plurid.com/darkview`. The last line of the description points to the other extensions; it is the only way these users hear of them.
 
 ## Privacy practices tab
 
